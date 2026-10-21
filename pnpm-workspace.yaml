@@ -1,14 +1,27 @@
 allowBuilds:
-    esbuild: true
+  esbuild: true
 
 minimumReleaseAge: 10080
+minimumReleaseAgeExclude:
+  - '@vitest/expect@4.1.12'
+  - '@vitest/mocker@4.1.12'
+  - '@vitest/pretty-format@4.1.12'
+  - '@vitest/runner@4.1.12'
+  - '@vitest/snapshot@4.1.12'
+  - '@vitest/spy@4.1.12'
+  - '@vitest/utils@4.1.12'
+  - 'vitest@4.1.12'
 minimumReleaseAgeStrict: true
 
 overrides:
-    flatted: 3.4.2
-    picomatch: 4.0.4
-    postcss: 8.5.23
-    undici: 7.29.0
+  flatted: 3.4.2
+  moment@>=2.29.2 <2.31.0: 2.31.0
+  nanoid@<3.3.18: 3.3.18
+  picomatch: 4.0.4
+  postcss: 8.5.23
+  source-map-js@>=1.0.0 <1.2.2: 1.2.2
+  tinypool@<2.1.2: 2.1.2
+  undici: 7.29.1
 
 saveExact: true
 trustPolicy: no-downgrade
