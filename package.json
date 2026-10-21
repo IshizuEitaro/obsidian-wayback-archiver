@@ -37,7 +37,7 @@
 	},
 	"engines": {
 		"node": "^22.23.4 || ^24.22.1 || ^26.12.1",
-		"pnpm": ">=11.28.7"
+		"pnpm": ">=11.28.6"
 	},
-	"packageManager": "pnpm@11.28.7"
+	"packageManager": "pnpm@11.28.6"
 }
