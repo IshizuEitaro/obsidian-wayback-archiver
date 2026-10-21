@@ -72,7 +72,7 @@ describe("Obsidian scorecard compliance", () => {
 	it("attests release assets and installs from the frozen lockfile", () => {
 		const workflow = read(".github/workflows/release.yaml");
 		expect(workflow).toContain("pnpm install --frozen-lockfile");
-		expect(workflow).toContain('node-version: "24.18.0"');
+		expect(workflow).toContain('node-version: "24.22.1"');
 		expect(workflow).toContain("attestations: write");
 		expect(workflow).toContain("id-token: write");
 		expect(workflow).toContain("actions/attest-build-provenance");
