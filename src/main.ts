@@ -192,9 +192,7 @@ export default class WaybackArchiverPlugin extends Plugin {
 					`Complete · ${snapshot.completed}/${snapshot.total} · ${details}`,
 				);
 			} else {
-				this.setStatusBarText(
-					`⌛ ${snapshot.completed}/${snapshot.total} · ${details}`,
-				);
+				this.setStatusBarText(`⌛ ${snapshot.completed}/${snapshot.total} · ${details}`);
 			}
 			if (snapshot.finished) {
 				if (this.activeRunCleanupTimer !== null) {
