@@ -21,7 +21,7 @@ overrides:
   postcss: 8.5.23
   source-map-js@>=1.0.0 <1.2.2: 1.2.2
   tinypool@<2.1.2: 2.1.2
-  undici: 7.29.1
+  undici: 7.30.1
 
 saveExact: true
 trustPolicy: no-downgrade
