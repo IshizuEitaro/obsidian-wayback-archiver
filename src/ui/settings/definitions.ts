@@ -313,6 +313,11 @@ function buildFilteringPage(): SettingDefinitionPage<DeclarativeSettingKey> {
 				{ type: "toggle", key: "profile.archiveBareUrls" },
 			),
 			profileControl(
+				"Archive URLs in Properties",
+				"Save snapshots from frontmatter in archive_<property name>. Accepts HTTP(S) URLs and Markdown links.",
+				{ type: "toggle", key: "profile.archiveProperties" },
+			),
+			profileControl(
 				"Path patterns",
 				"Eligible note paths.",
 				textArea("profile.pathPatternsText"),

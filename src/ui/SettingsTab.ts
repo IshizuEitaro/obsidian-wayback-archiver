@@ -390,6 +390,18 @@ class WaybackArchiverSettingTab extends PluginSettingTab {
 				}),
 			);
 
+		new Setting(containerEl)
+			.setName("Archive URLs in Properties")
+			.setDesc(
+				"Save snapshots from frontmatter in archive_<property name>. Accepts HTTP(S) URLs and Markdown links.",
+			)
+			.addToggle((toggle) =>
+				toggle.setValue(activeSettings.archiveProperties).onChange(async (value) => {
+					activeSettings.archiveProperties = value;
+					await this.plugin.saveSettings();
+				}),
+			);
+
 		containerEl.createEl("p", {
 			text: "Define patterns to ONLY archive links within notes matching these criteria. If multiple filter types are used, the note/link must match ALL active filter types.",
 		});

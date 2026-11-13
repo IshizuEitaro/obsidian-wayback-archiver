@@ -11,7 +11,6 @@ import {
 	isArchiveTimestampFresh,
 	isHostnameIgnored,
 	isFollowedByArchiveLink,
-	LINK_REGEX,
 	matchesAnyPattern,
 	normalizeArchiveUrl,
 	ARCHIVE_TODAY_HOST_PATTERN,
@@ -46,7 +45,15 @@ import {
 import { runAsyncAction } from "../utils/async";
 import { ArchiveScanSummary, ArchiveWorkItem, summarizeArchiveWork } from "./vaultScan";
 import { BatchCanceledError, BatchRunController, waitForBatchDelay } from "./batchRun";
-import { collectUrlOccurrences, SourceOccurrence } from "./archiveScope";
+import { areSameSourceUrl, collectUrlOccurrences, SourceOccurrence } from "./archiveScope";
+
+import {
+	collectPropertyLinks,
+	isPropertySnapshotFor,
+	matchBodyLinks,
+	propertySnapshots,
+	writePropertySnapshot,
+} from "../utils/propertyLinks";
 
 export type ArchiveMode = "selection" | "file" | "vault";
 
@@ -195,6 +202,83 @@ export class ArchiverService {
 			.shouldProcess;
 	}
 
+	private scanPropertyLinks(
+		file: TFile,
+		content: string,
+		isForce: boolean,
+		selection?: { start: number; end: number },
+		sourceUrl?: string,
+	): ArchiveWorkItem[] {
+		if (!this.activeSettings.archiveProperties) return [];
+		const items: ArchiveWorkItem[] = [];
+		const seen = new Set<string>();
+		for (const link of collectPropertyLinks(content)) {
+			if (sourceUrl !== undefined && !areSameSourceUrl(link.url, sourceUrl)) continue;
+			if (selection && (link.index < selection.start || link.end > selection.end)) continue;
+			if (this.isUrlIgnored(link.url)) continue;
+			const patterns = this.activeSettings.urlPatterns;
+			if (patterns.length && !matchesAnyPattern(link.url, patterns)) continue;
+			const id = JSON.stringify([file.path, link.property, link.url]);
+			if (seen.has(id)) continue;
+			seen.add(id);
+			const targetUrl = applySubstitutionRules(
+				link.url,
+				this.activeSettings.substitutionRules,
+			);
+			const snapshots = link.snapshots.filter((snapshot) =>
+				isPropertySnapshotFor(snapshot, link.url, targetUrl),
+			);
+			if (
+				!isForce &&
+				snapshots.some((snapshot) => {
+					const timestamp = extractArchiveTimestamp(snapshot);
+					return timestamp
+						? !checkAdjacentLinkFreshness(timestamp, this.activeSettings).shouldProcess
+						: false;
+				})
+			)
+				continue;
+			items.push({
+				id,
+				filePath: file.path,
+				url: link.url,
+				approximateIndex: link.index,
+				isForce,
+				property: link.property,
+			});
+		}
+		return items;
+	}
+
+	private savePropertySnapshot(
+		content: string,
+		item: Pick<ArchiveWorkItem, "url" | "property">,
+		snapshot: string,
+		targetUrl = applySubstitutionRules(item.url, this.activeSettings.substitutionRules),
+	): string {
+		if (item.property === undefined || !this.activeSettings.archiveProperties) return content;
+		return writePropertySnapshot(
+			content,
+			{ property: item.property, url: item.url },
+			snapshot,
+			targetUrl,
+		);
+	}
+
+	private async applyPropertySnapshot(
+		file: TFile,
+		item: Pick<ArchiveWorkItem, "url" | "property">,
+		snapshot: string,
+	): Promise<boolean> {
+		let applied = false;
+		await this.app.vault.process(file, (content) => {
+			const updated = this.savePropertySnapshot(content, item, snapshot);
+			applied = updated !== content;
+			return updated;
+		});
+		return applied;
+	}
+
 	archiveUrlScopeAction = async (
 		file: TFile,
 		sourceUrl: string,
@@ -210,20 +294,28 @@ export class ArchiverService {
 			sourceUrl,
 			this.activeSettings,
 		).filter((occurrence) => this.isOccurrenceEligible(originalContent, occurrence, isForce));
-		if (occurrences.length === 0) {
+		const properties = this.scanPropertyLinks(
+			file,
+			originalContent,
+			isForce,
+			undefined,
+			sourceUrl,
+		);
+		if (occurrences.length === 0 && properties.length === 0) {
 			new Notice("No eligible occurrences of this URL were found in the active note.");
 			return;
 		}
 		this.plugin.enqueueArchiveRun(
-			summarizeArchiveWork(
-				occurrences.map((occurrence) => ({
+			summarizeArchiveWork([
+				...occurrences.map((occurrence) => ({
 					id: `${file.path}:${occurrence.index}`,
 					filePath: file.path,
 					url: occurrence.url,
 					approximateIndex: occurrence.index,
 					isForce,
 				})),
-			),
+				...properties,
+			]),
 		);
 	};
 
@@ -263,8 +355,9 @@ export class ArchiverService {
 			}
 			if (!this.fileMatchesActiveFilters(file, content)) continue;
 
+			items.push(...this.scanPropertyLinks(file, content, isForce));
 			const { linksToProcess } = this.filterLinksForArchiving(
-				Array.from(content.matchAll(LINK_REGEX)),
+				matchBodyLinks(content),
 				content,
 				isForce,
 			);
@@ -419,6 +512,7 @@ export class ArchiverService {
 		approximateIndex?: number,
 		run?: BatchRunController,
 		itemId?: string,
+		property?: string,
 	): Promise<SingleArchiveOutcome> {
 		const cached = this.recentArchiveCache.get(originalUrl);
 		if (
@@ -457,6 +551,7 @@ export class ArchiverService {
 					archiveResult.targetUrl,
 					filePath,
 					approximateIndex,
+					property,
 				);
 				return { status: "submitted" };
 			} else {
@@ -478,6 +573,10 @@ export class ArchiverService {
 		itemId: string,
 	): Promise<void> => {
 		run.assertItemActive(itemId);
+		if (item.property !== undefined && !this.activeSettings.archiveProperties) {
+			run.updateItem(itemId, "skipped", "Properties archiving is disabled");
+			return;
+		}
 		run.updateItem(itemId, "capturing", "Requesting Save Page Now");
 		const outcome = await this.processSingleUrlArchival(
 			item.url,
@@ -486,6 +585,7 @@ export class ArchiverService {
 			item.approximateIndex,
 			run,
 			itemId,
+			item.property,
 		);
 		run.assertItemActive(itemId);
 		if (outcome.status === "submitted") {
@@ -503,6 +603,7 @@ export class ArchiverService {
 					stage: outcome.stage,
 					manualProviderIds: outcome.manualProviderIds,
 					targetUrl: outcome.targetUrl,
+					property: item.property,
 				},
 			);
 			return;
@@ -522,9 +623,14 @@ export class ArchiverService {
 		let modified = false;
 		await this.app.vault.process(file, (latestContent) => {
 			if (run.isCanceled() || run.isItemCanceled(itemId)) return latestContent;
+			if (item.property !== undefined) {
+				const updated = this.savePropertySnapshot(latestContent, item, outcome.url);
+				modified = updated !== latestContent;
+				return updated;
+			}
 			const latestIndex = findLatestLinkIndex(latestContent, item.url, item.approximateIndex);
 			if (latestIndex === null) return latestContent;
-			const latestMatch = Array.from(latestContent.matchAll(LINK_REGEX)).find(
+			const latestMatch = matchBodyLinks(latestContent).find(
 				(match) => match.index === latestIndex,
 			);
 			if (!latestMatch) return latestContent;
@@ -574,7 +680,10 @@ export class ArchiverService {
 		filePath: string,
 		error: string,
 		retryCount: number = 0,
-		metadata: Pick<FailedArchiveEntry, "stage" | "manualProviderIds" | "targetUrl"> = {},
+		metadata: Pick<
+			FailedArchiveEntry,
+			"stage" | "manualProviderIds" | "targetUrl" | "property"
+		> = {},
 	): Promise<void> {
 		await this.appendFailedArchive({
 			url: originalUrl,
@@ -633,7 +742,45 @@ export class ArchiverService {
 			return; // File content doesn't match word patterns, silently skip
 		}
 
-		const allMatches = Array.from(fileContent.matchAll(LINK_REGEX));
+		for (const item of this.scanPropertyLinks(file, fileContent, isForce)) {
+			const outcome = await this.processSingleUrlArchival(
+				item.url,
+				isForce,
+				file.path,
+				item.approximateIndex,
+				undefined,
+				undefined,
+				item.property,
+			);
+			if (outcome.status === "submitted") {
+				counters.submittedCount = (counters.submittedCount ?? 0) + 1;
+			} else if (outcome.status === "archived_failed") {
+				counters.failedCount++;
+				await this.logFailedArchive(
+					item.url,
+					file.path,
+					outcome.error ?? "Archiving failed",
+					0,
+					{
+						stage: outcome.stage,
+						manualProviderIds: outcome.manualProviderIds,
+						targetUrl: outcome.targetUrl,
+						property: item.property,
+					},
+				);
+			} else if (
+				isForce &&
+				(outcome.status === "archived_limited" || outcome.status === "cache_hit_limited")
+			) {
+				counters.skippedCount++;
+			} else if (await this.applyPropertySnapshot(file, item, outcome.url)) {
+				counters.archivedCount++;
+			} else {
+				counters.skippedCount++;
+			}
+		}
+
+		const allMatches = matchBodyLinks(fileContent);
 		const filterResult = this.filterLinksForArchiving(allMatches, fileContent, isForce);
 		const linksToProcess = filterResult.linksToProcess;
 		counters.skippedCount += filterResult.skippedCount;
@@ -713,7 +860,7 @@ export class ArchiverService {
 					}
 
 					// Re-match to get the full match at the new index
-					const latestMatches = Array.from(latestContent.matchAll(LINK_REGEX));
+					const latestMatches = matchBodyLinks(latestContent);
 					const currentMatch = latestMatches.find((m) => m.index === latestIndex);
 
 					if (!currentMatch) {
@@ -1265,26 +1412,19 @@ export class ArchiverService {
 		targetUrl: string,
 		filePath: string,
 		approximateIndex?: number,
+		property?: string,
 	): Promise<string> {
 		if (!this.data.pendingArchives) this.data.pendingArchives = [];
 
-		const isDuplicate = this.data.pendingArchives.some(
+		const existing = this.data.pendingArchives.find(
 			(entry) =>
 				entry.filePath === filePath &&
 				entry.url === url &&
 				entry.targetUrl === targetUrl &&
-				entry.approximateIndex === approximateIndex,
+				entry.property === property &&
+				(property !== undefined || entry.approximateIndex === approximateIndex),
 		);
-		if (isDuplicate) {
-			const existing = this.data.pendingArchives.find(
-				(entry) =>
-					entry.filePath === filePath &&
-					entry.url === url &&
-					entry.targetUrl === targetUrl &&
-					entry.approximateIndex === approximateIndex,
-			);
-			return existing?.id ?? "";
-		}
+		if (existing) return existing.id;
 
 		const id =
 			typeof crypto !== "undefined" && crypto.randomUUID
@@ -1297,6 +1437,7 @@ export class ArchiverService {
 			targetUrl,
 			filePath,
 			approximateIndex,
+			...(property === undefined ? {} : { property }),
 			createdAt: Date.now(),
 			checkCount: 0,
 			maxWaitMs: this.activeSettings.archiveTodayPendingMaxWaitMs ?? 600000,
@@ -1313,6 +1454,7 @@ export class ArchiverService {
 		targetUrl: string,
 		filePath: string,
 		approximateIndex?: number,
+		property?: string,
 	): Promise<ArchiveTodaySubmitQueueResult> {
 		if (!this.data.pendingArchives) this.data.pendingArchives = [];
 
@@ -1321,7 +1463,8 @@ export class ArchiverService {
 				entry.filePath === filePath &&
 				entry.url === url &&
 				entry.targetUrl === targetUrl &&
-				entry.approximateIndex === approximateIndex,
+				entry.property === property &&
+				(property !== undefined || entry.approximateIndex === approximateIndex),
 		);
 		if (isDuplicate) return { status: "duplicate" };
 
@@ -1352,6 +1495,7 @@ export class ArchiverService {
 							stage: "archive-today-autosave-failed",
 							manualProviderIds: ["archiveToday"],
 							targetUrl,
+							property,
 						},
 					);
 					return { status: "failed" };
@@ -1366,13 +1510,20 @@ export class ArchiverService {
 						stage: "archive-today-autosave-failed",
 						manualProviderIds: ["archiveToday"],
 						targetUrl,
+						property,
 					},
 				);
 				return { status: "failed" };
 			}
 		}
 
-		const id = await this.registerPendingArchive(url, targetUrl, filePath, approximateIndex);
+		const id = await this.registerPendingArchive(
+			url,
+			targetUrl,
+			filePath,
+			approximateIndex,
+			property,
+		);
 
 		return { status: "queued", id };
 	}
@@ -1408,6 +1559,7 @@ export class ArchiverService {
 				{
 					url: entry.url,
 					targetUrl: entry.targetUrl,
+					property: entry.property,
 					filePath: entry.filePath,
 					timestamp: now,
 					error: "archive.today pending snapshot was not resolved before max wait",
@@ -1470,6 +1622,33 @@ export class ArchiverService {
 				let skippedBecauseAlreadyArchived = false;
 				let isReplacement = false;
 				await this.app.vault.process(file, (latestContent: string) => {
+					if (entry.property !== undefined) {
+						if (!this.activeSettings.archiveProperties) return latestContent;
+						const resolvedTimestamp = extractArchiveTimestamp(resolvedSnapshotUrl);
+						const newer = propertySnapshots(latestContent, entry.property).some(
+							(snapshot) => {
+								if (!isPropertySnapshotFor(snapshot, entry.url, entry.targetUrl))
+									return false;
+								const timestamp = extractArchiveTimestamp(snapshot);
+								return (
+									!resolvedTimestamp ||
+									Boolean(timestamp && timestamp >= resolvedTimestamp)
+								);
+							},
+						);
+						if (newer) {
+							skippedBecauseAlreadyArchived = true;
+							return latestContent;
+						}
+						const updated = this.savePropertySnapshot(
+							latestContent,
+							entry,
+							resolvedSnapshotUrl,
+							entry.targetUrl,
+						);
+						inserted = updated !== latestContent;
+						return updated;
+					}
 					const latestIndex = findLatestLinkIndex(
 						latestContent,
 						entry.url,
@@ -1477,7 +1656,7 @@ export class ArchiverService {
 					);
 					if (latestIndex === null) return latestContent;
 
-					const latestMatches = Array.from(latestContent.matchAll(LINK_REGEX));
+					const latestMatches = matchBodyLinks(latestContent);
 					const currentMatch = latestMatches.find((match) => match.index === latestIndex);
 					if (!currentMatch) return latestContent;
 
@@ -1785,13 +1964,20 @@ export class ArchiverService {
 			? selectFullyContainedLinkMatches(content, selectionStart, selectionEnd).map(
 					(link) => link.match,
 				)
-			: Array.from(content.matchAll(LINK_REGEX));
+			: matchBodyLinks(content);
 		const filtered = this.filterLinksForArchiving(matches, content, isForce, {
 			isSelection,
 			fullDocContent: content,
 		});
-		return summarizeArchiveWork(
-			filtered.linksToProcess.flatMap((match) => {
+		const properties = this.scanPropertyLinks(
+			file,
+			content,
+			isForce,
+			isSelection ? { start: selectionStart, end: selectionEnd } : undefined,
+		);
+		return summarizeArchiveWork([
+			...properties,
+			...filtered.linksToProcess.flatMap((match) => {
 				const approximateIndex = match.index;
 				if (approximateIndex === undefined) return [];
 				return [
@@ -1804,7 +1990,7 @@ export class ArchiverService {
 					},
 				];
 			}),
-		);
+		]);
 	}
 
 	archiveLinksAction = async (
@@ -1890,39 +2076,36 @@ export class ArchiverService {
 				continue;
 			}
 
-			const allMatches = Array.from(fileContent.matchAll(LINK_REGEX));
+			const allMatches = matchBodyLinks(fileContent);
 			const filterResult = this.filterLinksForArchiving(allMatches, fileContent, false);
 			skippedCount += filterResult.skippedCount;
 
-			const linksToProcess = filterResult.linksToProcess;
-			if (!linksToProcess.length) continue;
-
-			const totalLinks = linksToProcess.length;
+			const sources = [
+				...this.scanPropertyLinks(file, fileContent, false),
+				...filterResult.linksToProcess.map((match) => ({
+					url: getUrlFromMatch(match),
+					approximateIndex: match.index,
+					property: undefined,
+				})),
+			];
 			let linkIndex = 0;
-			for (const match of linksToProcess) {
+			for (const source of sources) {
+				if (source.approximateIndex === undefined) continue;
 				linkIndex++;
 				processedCount++;
 				this.plugin.setStatusBarText?.(
-					`⌛ Submitting link ${linkIndex}/${totalLinks} in ${file.basename} to archive.today...`,
+					`⌛ Submitting link ${linkIndex}/${sources.length} in ${file.basename} to archive.today...`,
 				);
-
-				const originalUrl = getUrlFromMatch(match);
-				const absoluteOriginalIndex = match.index;
-				if (absoluteOriginalIndex === undefined) {
-					skippedCount++;
-					continue;
-				}
-
 				const substitutedUrl = applySubstitutionRules(
-					originalUrl,
+					source.url,
 					this.activeSettings.substitutionRules,
 				);
-
 				const result = await this.submitArchiveTodayUrl(
-					originalUrl,
+					source.url,
 					substitutedUrl,
 					file.path,
-					absoluteOriginalIndex,
+					source.approximateIndex,
+					source.property,
 				);
 
 				if (result.status === "queued") {
@@ -1999,7 +2182,20 @@ export class ArchiverService {
 				continue;
 			}
 
-			const allMatches = Array.from(fileContent.matchAll(LINK_REGEX));
+			for (const item of this.scanPropertyLinks(file, fileContent, isForce)) {
+				processedCount++;
+				const targetUrl = applySubstitutionRules(
+					item.url,
+					this.activeSettings.substitutionRules,
+				);
+				const resolution = await this.resolveProviderSnapshot(providerId, targetUrl);
+				if (!resolution.url) failedCount++;
+				else if (await this.applyPropertySnapshot(file, item, resolution.url))
+					insertedCount++;
+				else skippedCount++;
+			}
+
+			const allMatches = matchBodyLinks(fileContent);
 			const filterResult = this.filterLinksForArchiving(allMatches, fileContent, isForce);
 			skippedCount += filterResult.skippedCount;
 
@@ -2039,7 +2235,7 @@ export class ArchiverService {
 						);
 						if (latestIndex === null) return latestContent;
 
-						const latestMatches = Array.from(latestContent.matchAll(LINK_REGEX));
+						const latestMatches = matchBodyLinks(latestContent);
 						const currentMatch = latestMatches.find((m) => m.index === latestIndex);
 						if (!currentMatch) return latestContent;
 
@@ -2130,7 +2326,7 @@ export class ArchiverService {
 			return false; // Link was deleted
 		}
 
-		const latestMatches = Array.from(latestContent.matchAll(LINK_REGEX));
+		const latestMatches = matchBodyLinks(latestContent);
 		const currentMatch = latestMatches.find((m) => m.index === latestIndex);
 		if (!currentMatch) return false;
 
@@ -2229,7 +2425,26 @@ export class ArchiverService {
 			fullDocContent,
 		});
 
-		if (!filterResult.linksToProcess.length) {
+		const sources = [
+			...this.scanPropertyLinks(
+				file,
+				fullDocContent,
+				false,
+				isSelection
+					? {
+							start: selectionStartOffset,
+							end: selectionEndOffset,
+						}
+					: undefined,
+			),
+			...filterResult.linksToProcess.map((match) => ({
+				url: getUrlFromMatch(match),
+				approximateIndex: match.index,
+				property: undefined,
+			})),
+		];
+
+		if (!sources.length) {
 			new Notice(
 				isSelection
 					? "No suitable links found in selection."
@@ -2240,8 +2455,8 @@ export class ArchiverService {
 
 		new Notice(
 			isSelection
-				? `Submitting ${filterResult.linksToProcess.length} selected links to archive.today...`
-				: `Submitting ${filterResult.linksToProcess.length} links in ${file.basename} to archive.today...`,
+				? `Submitting ${sources.length} selected links to archive.today...`
+				: `Submitting ${sources.length} links in ${file.basename} to archive.today...`,
 		);
 
 		let archivedCount = 0;
@@ -2250,15 +2465,15 @@ export class ArchiverService {
 		let duplicateCount = 0;
 		let queueFullCount = 0;
 
-		const total = filterResult.linksToProcess.length;
+		const total = sources.length;
 		let current = 0;
-		for (const match of filterResult.linksToProcess) {
+		for (const source of sources) {
 			current++;
 			this.plugin.setStatusBarText?.(
 				`⌛ Submitting link ${current}/${total} to archive.today...`,
 			);
-			const originalUrl = getUrlFromMatch(match);
-			const absoluteOriginalIndex = match.index;
+			const originalUrl = source.url;
+			const absoluteOriginalIndex = source.approximateIndex;
 			if (absoluteOriginalIndex === undefined) continue;
 
 			const substitutedUrl = applySubstitutionRules(
@@ -2272,6 +2487,7 @@ export class ArchiverService {
 					substitutedUrl,
 					file.path,
 					absoluteOriginalIndex,
+					source.property,
 				);
 				if (result.status === "queued") pendingCount++;
 				if (result.status === "failed") failedCount++;
@@ -2294,13 +2510,16 @@ export class ArchiverService {
 				);
 
 				if (outcome.status === "success") {
-					const applied = this.applyLinkEditToEditor(
-						editor,
-						originalUrl,
-						absoluteOriginalIndex,
-						outcome.url,
-						true,
-					);
+					const applied =
+						source.property !== undefined
+							? await this.applyPropertySnapshot(file, source, outcome.url)
+							: this.applyLinkEditToEditor(
+									editor,
+									originalUrl,
+									absoluteOriginalIndex,
+									outcome.url,
+									true,
+								);
 					if (applied) archivedCount++;
 				} else {
 					failedCount++;
@@ -2313,6 +2532,7 @@ export class ArchiverService {
 							stage: (outcome as { stage?: FailedArchiveStage }).stage,
 							manualProviderIds: ["archiveToday"],
 							targetUrl: substitutedUrl,
+							property: source.property,
 						},
 					);
 				}
@@ -2389,7 +2609,26 @@ export class ArchiverService {
 			fullDocContent,
 		});
 
-		if (!filterResult.linksToProcess.length) {
+		const sources = [
+			...this.scanPropertyLinks(
+				file,
+				fullDocContent,
+				isForce,
+				isSelection
+					? {
+							start: selectionStartOffset,
+							end: selectionEndOffset,
+						}
+					: undefined,
+			),
+			...filterResult.linksToProcess.map((match) => ({
+				url: getUrlFromMatch(match),
+				approximateIndex: match.index,
+				property: undefined,
+			})),
+		];
+
+		if (!sources.length) {
 			new Notice(
 				isSelection
 					? "No suitable links found in selection."
@@ -2401,21 +2640,21 @@ export class ArchiverService {
 		const providerName = providerId === "archiveToday" ? "archive.today" : "Web Gyotaku";
 		const scopeText = isSelection ? "selected" : "current note";
 		new Notice(
-			`Retrieving latest ${providerName} snapshots for ${filterResult.linksToProcess.length} ${scopeText} links...`,
+			`Retrieving latest ${providerName} snapshots for ${sources.length} ${scopeText} links...`,
 		);
 
 		let insertedCount = 0;
 		let failedCount = 0;
 
-		const total = filterResult.linksToProcess.length;
+		const total = sources.length;
 		let current = 0;
-		for (const match of filterResult.linksToProcess) {
+		for (const source of sources) {
 			current++;
 			this.plugin.setStatusBarText?.(
 				`⌛ Retrieving snapshot ${current}/${total} from ${providerName}...`,
 			);
-			const originalUrl = getUrlFromMatch(match);
-			const absoluteOriginalIndex = match.index;
+			const originalUrl = source.url;
+			const absoluteOriginalIndex = source.approximateIndex;
 			if (absoluteOriginalIndex === undefined) continue;
 
 			const substitutedUrl = applySubstitutionRules(
@@ -2425,13 +2664,16 @@ export class ArchiverService {
 			const resolution = await this.resolveProviderSnapshot(providerId, substitutedUrl);
 
 			if (resolution.url) {
-				const applied = this.applyLinkEditToEditor(
-					editor,
-					originalUrl,
-					absoluteOriginalIndex,
-					resolution.url,
-					isForce,
-				);
+				const applied =
+					source.property !== undefined
+						? await this.applyPropertySnapshot(file, source, resolution.url)
+						: this.applyLinkEditToEditor(
+								editor,
+								originalUrl,
+								absoluteOriginalIndex,
+								resolution.url,
+								isForce,
+							);
 				if (applied) {
 					insertedCount++;
 				}
@@ -2521,6 +2763,7 @@ export class ArchiverService {
 						timestamp: entry.timestamp,
 						error: entry.error,
 						retryCount: entry.retryCount ?? 0,
+						...(entry.property === undefined ? {} : { property: entry.property }),
 					}));
 				} else if (selectedFileName.endsWith(".csv")) {
 					parsedEntries = parseFailedArchiveEntriesFromCsv(content);
@@ -2588,13 +2831,44 @@ export class ArchiverService {
 		new Notice(`Retrying ${failedCount} failed archives...`);
 
 		for (const entry of originalFailedList) {
+			if (entry.property !== undefined && !this.activeSettings.archiveProperties) continue;
+			const sameEntry = (other: FailedArchiveEntry) =>
+				other.url === entry.url &&
+				other.filePath === entry.filePath &&
+				other.property === entry.property;
 			let shouldSkip = false;
-			if (!forceReplace) {
+			if (entry.property !== undefined) {
+				const file = this.app.vault.getAbstractFileByPath(entry.filePath);
+				if (!(file instanceof TFile)) continue;
+				const content = await this.app.vault.read(file).catch(() => null);
+				if (content === null) continue;
+				const link = collectPropertyLinks(content).find(
+					(item) => item.property === entry.property && item.url === entry.url,
+				);
+				if (!link) continue;
+				const target = applySubstitutionRules(
+					entry.url,
+					this.activeSettings.substitutionRules,
+				);
+				shouldSkip =
+					!forceReplace &&
+					link.snapshots.some((snapshot) =>
+						isPropertySnapshotFor(snapshot, entry.url, target),
+					);
+				if (shouldSkip) {
+					const index = parsedEntries.findIndex(sameEntry);
+					if (index >= 0) parsedEntries.splice(index, 1);
+					this.data.failedArchives = this.data.failedArchives?.filter(
+						(other) => !sameEntry(other),
+					);
+					await this.saveSettings();
+				}
+			} else if (!forceReplace) {
 				try {
 					const file = this.app.vault.getAbstractFileByPath(entry.filePath);
 					if (file && file instanceof TFile) {
 						const content = await this.app.vault.read(file);
-						const matches = Array.from(content.matchAll(LINK_REGEX));
+						const matches = matchBodyLinks(content);
 						for (const match of matches) {
 							const originalUrl = getUrlFromMatch(match);
 							if (originalUrl !== entry.url) continue;
@@ -2612,17 +2886,13 @@ export class ArchiverService {
 							if (existingArchiveMatch) {
 								shouldSkip = true;
 								if (this.data.failedArchives) {
-									const idx = this.data.failedArchives.findIndex(
-										(e) => e.url === entry.url && e.filePath === entry.filePath,
-									);
+									const idx = this.data.failedArchives.findIndex(sameEntry);
 									if (idx !== -1) {
 										this.data.failedArchives.splice(idx, 1);
 										await this.saveSettings();
 									}
 								}
-								const indexToRemove = parsedEntries.findIndex(
-									(e) => e.url === entry.url && e.filePath === entry.filePath,
-								);
+								const indexToRemove = parsedEntries.findIndex(sameEntry);
 								if (indexToRemove !== -1) {
 									parsedEntries.splice(indexToRemove, 1);
 								}
@@ -2641,13 +2911,39 @@ export class ArchiverService {
 
 			await new Promise((res) => window.setTimeout(res, this.activeSettings.apiDelay));
 			const result = await this.archiveUrl(entry.url);
+			if (result.status === "submitted" && entry.property !== undefined) {
+				await this.registerPendingArchive(
+					entry.url,
+					result.targetUrl,
+					entry.filePath,
+					undefined,
+					entry.property,
+				);
+				const index = parsedEntries.findIndex(sameEntry);
+				if (index >= 0) parsedEntries.splice(index, 1);
+				this.data.failedArchives = this.data.failedArchives?.filter(
+					(other) => !sameEntry(other),
+				);
+				await this.saveSettings();
+				continue;
+			}
 			if (result.status === "success" || result.status === "too_many_captures") {
+				if (entry.property !== undefined) {
+					const file = this.app.vault.getAbstractFileByPath(entry.filePath);
+					if (
+						!(file instanceof TFile) ||
+						!(await this.applyPropertySnapshot(file, entry, result.url).catch(
+							() => false,
+						))
+					) {
+						stillFailed.push(entry);
+						continue;
+					}
+				}
 				successCount++;
 
 				if (this.data.failedArchives) {
-					const idx = this.data.failedArchives.findIndex(
-						(e) => e.url === entry.url && e.filePath === entry.filePath,
-					);
+					const idx = this.data.failedArchives.findIndex(sameEntry);
 					if (idx !== -1) {
 						this.data.failedArchives.splice(idx, 1);
 						await this.saveSettings();
@@ -2656,11 +2952,9 @@ export class ArchiverService {
 
 				try {
 					const file = this.app.vault.getAbstractFileByPath(entry.filePath);
-					if (file && file instanceof TFile) {
+					if (entry.property === undefined && file && file instanceof TFile) {
 						await this.app.vault.process(file, (currentContent) => {
-							const matches = Array.from(
-								currentContent.matchAll(LINK_REGEX),
-							).reverse();
+							const matches = matchBodyLinks(currentContent).reverse();
 
 							for (const match of matches) {
 								if (getUrlFromMatch(match) !== entry.url) continue;
@@ -2701,20 +2995,14 @@ export class ArchiverService {
 				}
 
 				const indexToRemove = parsedEntries.findIndex(
-					(e) =>
-						e.url === entry.url &&
-						e.filePath === entry.filePath &&
-						e.timestamp === entry.timestamp,
+					(e) => sameEntry(e) && e.timestamp === entry.timestamp,
 				);
 				if (indexToRemove !== -1) {
 					parsedEntries.splice(indexToRemove, 1);
 				}
 			} else {
 				const matchingIndex = parsedEntries.findIndex(
-					(e) =>
-						e.url === entry.url &&
-						e.filePath === entry.filePath &&
-						e.timestamp === entry.timestamp,
+					(e) => sameEntry(e) && e.timestamp === entry.timestamp,
 				);
 				const updatedMetadata = {
 					...entry,

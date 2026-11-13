@@ -44,6 +44,7 @@ export interface WaybackArchiverSettings {
 	ignorePatterns: string[];
 	ignoredDomains: string[];
 	archiveBareUrls: boolean;
+	archiveProperties: boolean;
 	substitutionRules: { find: string; replace: string; regex: boolean }[];
 	apiDelay: number;
 	maxRetries: number;
@@ -88,6 +89,7 @@ export const DEFAULT_SETTINGS: WaybackArchiverSettings = {
 	],
 	ignoredDomains: [],
 	archiveBareUrls: true,
+	archiveProperties: false,
 	substitutionRules: [],
 	apiDelay: 2000, // Default 2 seconds delay
 	maxRetries: 3,
@@ -137,6 +139,7 @@ export function normalizeProfileSettings(
 	return {
 		...merged,
 		archiveLinkMode: profile?.archiveLinkMode === "replace" ? "replace" : "append",
+		archiveProperties: profile?.archiveProperties === true,
 		ignorePatterns: [...(profile?.ignorePatterns ?? DEFAULT_SETTINGS.ignorePatterns)],
 		ignoredDomains: [...(profile?.ignoredDomains ?? [])],
 		apiDelay:
@@ -215,6 +218,7 @@ export const getFreshnessThresholdMs = (settings: WaybackArchiverSettings) =>
 	settings.archiveFreshnessDays * 24 * 60 * 60 * 1000; // Convert days to ms
 
 export interface FailedArchiveEntry {
+	property?: string;
 	url: string;
 	targetUrl?: string;
 	filePath: string;
@@ -234,6 +238,7 @@ export interface PendingArchiveEntry {
 	targetUrl: string;
 	filePath: string;
 	approximateIndex?: number;
+	property?: string;
 	createdAt: number;
 	lastCheckedAt?: number;
 	checkCount: number;
@@ -435,6 +440,7 @@ export function appendFailedArchiveEntry(
 		(existing) =>
 			existing.url === entry.url &&
 			existing.filePath === entry.filePath &&
+			existing.property === entry.property &&
 			existing.stage === entry.stage &&
 			(existing.targetUrl ?? "") === (entry.targetUrl ?? "") &&
 			entry.timestamp >= existing.timestamp &&

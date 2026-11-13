@@ -48,7 +48,8 @@ export function serializeFailedArchiveEntriesToCsv(entries: FailedArchiveEntry[]
 		return str;
 	};
 
-	const header = FAILED_LOG_CSV_HEADERS.join(",");
+	const includeProperty = entries.some((entry) => entry.property !== undefined);
+	const header = [...FAILED_LOG_CSV_HEADERS, ...(includeProperty ? ["Property"] : [])].join(",");
 	const rows = entries.map((e) =>
 		[
 			escapeField(e.url),
@@ -61,6 +62,7 @@ export function serializeFailedArchiveEntriesToCsv(entries: FailedArchiveEntry[]
 			escapeField(e.manualProviderIds?.join(";") ?? ""),
 			escapeField(e.manualOpenedAt ?? ""),
 			escapeField(e.manualOpenCount ?? ""),
+			...(includeProperty ? [escapeField(e.property)] : []),
 		].join(","),
 	);
 
@@ -172,6 +174,7 @@ export function parseFailedArchiveEntriesFromCsv(csvContent: string): FailedArch
 		entries.push({
 			url,
 			targetUrl: entryMap["targeturl"] || undefined,
+			...(entryMap["property"] ? { property: entryMap["property"] } : {}),
 			filePath: entryMap["filepath"] || "",
 			timestamp,
 			error: entryMap["error"] || "",

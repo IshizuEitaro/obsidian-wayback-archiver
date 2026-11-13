@@ -1,6 +1,8 @@
 import type { TFile } from "obsidian";
 import type { WaybackArchiverSettings } from "./settings";
-import { getUrlFromMatch, isBareUrlMatch, LINK_REGEX } from "../utils/LinkUtils";
+import { getUrlFromMatch, isBareUrlMatch } from "../utils/LinkUtils";
+
+import { matchBodyLinks } from "../utils/propertyLinks";
 
 export type ArchiveScope =
 	| { kind: "url"; file: TFile; sourceUrl: string }
@@ -50,7 +52,7 @@ function collectMatches(
 	settings: Pick<WaybackArchiverSettings, "archiveBareUrls">,
 ): SourceOccurrence[] {
 	const ordinalBySignature = new Map<string, number>();
-	return Array.from(content.matchAll(LINK_REGEX)).flatMap((match) => {
+	return matchBodyLinks(content).flatMap((match) => {
 		if (isBareUrlMatch(match) && !settings.archiveBareUrls) return [];
 		const index = match.index;
 		const url = getUrlFromMatch(match);

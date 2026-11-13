@@ -266,6 +266,98 @@ describe("current editor archive submission", () => {
 		});
 	});
 
+	it("archives arbitrary Properties from the normal editor command and preserves the originals", async () => {
+		const url = "https://video.example/watch?v=1";
+		const website = "https://site.example";
+		const content = `---\nurl: ${url} # from clipper\nsite: '[Home](${website})'\n---\n`;
+		const setup = createFileService(content, {
+			...DEFAULT_SETTINGS,
+			archiveProperties: true,
+			archiveBareUrls: false,
+			archiveLinkMode: "replace",
+		});
+		const capture = vi
+			.spyOn(setup.service, "archiveUrl")
+			.mockImplementation(async (target) => ({
+				status: "success",
+				url: `https://web.archive.org/web/20261113010000/${target}`,
+			}));
+		const editor = createEditor(content, 0, 0);
+		await setup.service.archiveLinksAction(editor as never, { file: setup.file } as never);
+		const summary = setup.plugin.enqueueArchiveRun.mock.calls[0][0] as ArchiveScanSummary;
+		expect(summary.items.map((item) => item.property)).toEqual(["url", "site"]);
+		const run = new BatchRunController(summary.items);
+		await setup.service.archiveScannedLinksAction(summary, run);
+		expect(capture).toHaveBeenCalledTimes(2);
+		expect(setup.getContent()).toContain(`url: ${url} # from clipper`);
+		expect(setup.getContent()).toContain(`site: '[Home](${website})'`);
+		expect(setup.getContent()).toContain(
+			`archive_url: "https://web.archive.org/web/20261113010000/${url}"`,
+		);
+		expect(setup.getContent()).toContain(
+			`archive_site: "https://web.archive.org/web/20261113010000/${website}"`,
+		);
+	});
+
+	it("excludes Properties when off and respects selection when on", async () => {
+		const url = "https://site.example";
+		const body = "https://body.example";
+		const content = `---\nurl: ${url}\n---\n${body}`;
+		const setup = createFileService(content);
+		const off = await setup.service.scanFilesForArchiving([setup.file], false);
+		expect(off.items.map((item) => item.url)).toEqual([body]);
+
+		setup.plugin.activeSettings.archiveProperties = true;
+		const start = content.indexOf(url);
+		const editor = createEditor(content, start, start + url.length);
+		await setup.service.archiveLinksAction(editor as never, { file: setup.file } as never);
+		const summary = setup.plugin.enqueueArchiveRun.mock.calls[0][0] as ArchiveScanSummary;
+		expect(summary.items).toMatchObject([{ url, property: "url" }]);
+	});
+
+	it("uses a fresh property snapshot and sends force recapture to the same property", async () => {
+		const url = "https://site.example/Article";
+		const capturedAt = toArchiveTimestamp(new Date(Date.now() - 60_000));
+		const saved = `https://web.archive.org/web/${capturedAt}/${url}`;
+		const setup = createFileService(
+			`---\nURL of article: ${url}\narchive_URL of article: ${saved}\n---\n`,
+			{
+				...DEFAULT_SETTINGS,
+				archiveProperties: true,
+				archiveFreshnessDays: 1,
+			},
+		);
+		expect((await setup.service.scanFilesForArchiving([setup.file], false)).items).toEqual([]);
+		const forced = await setup.service.scanFilesForArchiving([setup.file], true);
+		expect(forced.items).toMatchObject([{ url, property: "URL of article", isForce: true }]);
+	});
+
+	it("keeps the property identity through an asynchronous archive.today submission", async () => {
+		const url = "https://site.example";
+		const content = `---\nurl: ${url}\n---\n[Same URL](${url})`;
+		const setup = createFileService(content, { ...DEFAULT_SETTINGS, archiveProperties: true });
+		vi.spyOn(setup.service, "archiveUrl").mockResolvedValue({
+			status: "submitted",
+			provider: "archiveToday",
+			targetUrl: url,
+		});
+		const scan = await setup.service.scanFilesForArchiving([setup.file], false);
+		const item = scan.items.find((candidate) => candidate.property === "url")!;
+		await setup.service.archiveScannedItemAction(item, new BatchRunController([item]), item.id);
+		expect(setup.data.pendingArchives).toMatchObject([{ property: "url", url }]);
+		const snapshot = `https://archive.md/20261113010000/${url}`;
+		vi.spyOn(
+			setup.service as unknown as {
+				resolveProviderSnapshot: () => Promise<{ url: string; retryableError: boolean }>;
+			},
+			"resolveProviderSnapshot",
+		).mockResolvedValue({ url: snapshot, retryableError: false });
+		await setup.service.runPendingQueueCycle();
+		expect(setup.getContent()).toContain(`archive_url: "${snapshot}"`);
+		expect(setup.getContent().endsWith(`[Same URL](${url})`)).toBe(true);
+		expect(setup.data.pendingArchives).toEqual([]);
+	});
+
 	it("queues only unarchived links when the rest have fresh adjacent archives", async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date("2026-07-22T12:00:00Z"));

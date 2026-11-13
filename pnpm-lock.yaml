@@ -21,6 +21,9 @@ importers:
       date-fns:
         specifier: 4.1.0
         version: 4.1.0
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
     devDependencies:
       '@types/node':
         specifier: 25.5.0
@@ -48,10 +51,10 @@ importers:
         version: 7.0.2
       vite:
         specifier: 8.1.6
-        version: 8.1.6(@types/node@25.5.0)(esbuild@0.28.1)
+        version: 8.1.6(@types/node@25.5.0)(esbuild@0.28.1)(yaml@2.9.1)
       vitest:
         specifier: 4.1.12
-        version: 4.1.12(@types/node@25.5.0)(jsdom@29.0.0)(vite@8.1.6(@types/node@25.5.0)(esbuild@0.28.1))
+        version: 4.1.12(@types/node@25.5.0)(jsdom@29.0.0)(vite@8.1.6(@types/node@25.5.0)(esbuild@0.28.1)(yaml@2.9.1))
 
 packages:
 
@@ -1280,6 +1283,11 @@ packages:
   xmlchars@2.2.0:
     resolution: {integrity: sha512-JZnDKK8B0RCDw84FNdDAIpZK+JuJw+s7Lz8nksI7SIuU3UXJJslUthsi+uWBUYOwPFwW7W7PRLRfUKpxjtjFCw==}
 
+  yaml@2.9.1:
+    resolution: {integrity: sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw==}
+    engines: {node: '>= 14.6'}
+    hasBin: true
+
 snapshots:
 
   '@asamuzakjp/css-color@5.0.1':
@@ -1739,13 +1747,13 @@ snapshots:
       chai: 6.2.2
       tinyrainbow: 3.1.1
 
-  '@vitest/mocker@4.1.12(vite@8.1.6(@types/node@25.5.0)(esbuild@0.28.1))':
+  '@vitest/mocker@4.1.12(vite@8.1.6(@types/node@25.5.0)(esbuild@0.28.1)(yaml@2.9.1))':
     dependencies:
       '@vitest/spy': 4.1.12
       estree-walker: 3.0.3
       magic-string: 0.30.21
     optionalDependencies:
-      vite: 8.1.6(@types/node@25.5.0)(esbuild@0.28.1)
+      vite: 8.1.6(@types/node@25.5.0)(esbuild@0.28.1)(yaml@2.9.1)
 
   '@vitest/pretty-format@4.1.12':
     dependencies:
@@ -2140,7 +2148,7 @@ snapshots:
   undici@7.30.1:
     optional: true
 
-  vite@8.1.6(@types/node@25.5.0)(esbuild@0.28.1):
+  vite@8.1.6(@types/node@25.5.0)(esbuild@0.28.1)(yaml@2.9.1):
     dependencies:
       lightningcss: 1.33.0
       picomatch: 4.0.4
@@ -2151,11 +2159,12 @@ snapshots:
       '@types/node': 25.5.0
       esbuild: 0.28.1
       fsevents: 2.3.3
+      yaml: 2.9.1
 
-  vitest@4.1.12(@types/node@25.5.0)(jsdom@29.0.0)(vite@8.1.6(@types/node@25.5.0)(esbuild@0.28.1)):
+  vitest@4.1.12(@types/node@25.5.0)(jsdom@29.0.0)(vite@8.1.6(@types/node@25.5.0)(esbuild@0.28.1)(yaml@2.9.1)):
     dependencies:
       '@vitest/expect': 4.1.12
-      '@vitest/mocker': 4.1.12(vite@8.1.6(@types/node@25.5.0)(esbuild@0.28.1))
+      '@vitest/mocker': 4.1.12(vite@8.1.6(@types/node@25.5.0)(esbuild@0.28.1)(yaml@2.9.1))
       '@vitest/pretty-format': 4.1.12
       '@vitest/runner': 4.1.12
       '@vitest/snapshot': 4.1.12
@@ -2172,7 +2181,7 @@ snapshots:
       tinyexec: 1.2.4
       tinyglobby: 0.2.17
       tinyrainbow: 3.1.1
-      vite: 8.1.6(@types/node@25.5.0)(esbuild@0.28.1)
+      vite: 8.1.6(@types/node@25.5.0)(esbuild@0.28.1)(yaml@2.9.1)
       why-is-node-running: 2.3.0
     optionalDependencies:
       '@types/node': 25.5.0
@@ -2212,3 +2221,5 @@ snapshots:
 
   xmlchars@2.2.0:
     optional: true
+
+  yaml@2.9.1: {}

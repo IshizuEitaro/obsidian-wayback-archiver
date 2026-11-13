@@ -8,6 +8,7 @@ import {
 	normalizeArchiveUrl,
 	normalizeUrlForComparison,
 } from "./LinkUtils";
+import { matchBodyLinks } from "./propertyLinks";
 import { WaybackArchiverSettings } from "../core/settings";
 
 export interface ContainedLinkMatch {
@@ -26,7 +27,7 @@ export function selectFullyContainedLinkMatches(
 		return [];
 	}
 
-	return Array.from(content.matchAll(LINK_REGEX))
+	return matchBodyLinks(content)
 		.filter((match) => {
 			const startIndex = match.index;
 			if (startIndex === undefined) {
@@ -57,7 +58,7 @@ export function findLatestLinkIndex(
 	originalUrl: string,
 	approximateIndex: number,
 ): number | null {
-	const matches = Array.from(content.matchAll(LINK_REGEX));
+	const matches = matchBodyLinks(content);
 
 	// Filter matches that have the matching URL
 	const eligibleMatches = matches.filter((m) => getUrlFromMatch(m) === originalUrl);
@@ -116,7 +117,7 @@ export function applyLinkModification(
 	}
 
 	// Find the full match at this index to determine the format (HTML/MD)
-	const matches = Array.from(content.matchAll(LINK_REGEX));
+	const matches = matchBodyLinks(content);
 	const currentMatch = matches.find((m) => m.index === latestIndex);
 
 	if (!currentMatch) {

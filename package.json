@@ -22,7 +22,8 @@
 		"format:check": "oxfmt --check ."
 	},
 	"dependencies": {
-		"date-fns": "4.1.0"
+		"date-fns": "4.1.0",
+		"yaml": "2.9.1"
 	},
 	"devDependencies": {
 		"@types/node": "25.5.0",

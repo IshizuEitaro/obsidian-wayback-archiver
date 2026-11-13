@@ -10,6 +10,7 @@ export type DeclarativeSettingKey =
 	| "profile.ignorePatternsText"
 	| "profile.ignoredDomainsText"
 	| "profile.archiveBareUrls"
+	| "profile.archiveProperties"
 	| "profile.pathPatternsText"
 	| "profile.urlPatternsText"
 	| "profile.wordPatternsText"

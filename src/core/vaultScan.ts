@@ -4,6 +4,7 @@ export interface ArchiveWorkItem {
 	url: string;
 	approximateIndex: number;
 	isForce: boolean;
+	property?: string;
 }
 
 export interface ArchiveScanSummary {
